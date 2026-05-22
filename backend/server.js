@@ -122,14 +122,14 @@ app.get('/', (req, res) => {
 });
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
-app.use('/api/auth', authRoutes);
-app.use('/api/reviews', reviewRoutes);
-app.use('/api/reports', reportRoutes);
-app.use('/api/users', userRoutes);
-app.use('/api/projects', projectRoutes);
+app.use(['/api/auth', '/auth'], authRoutes);
+app.use(['/api/reviews', '/reviews'], reviewRoutes);
+app.use(['/api/reports', '/reports'], reportRoutes);
+app.use(['/api/users', '/users'], userRoutes);
+app.use(['/api/projects', '/projects'], projectRoutes);
 
 // ─── Health Check ─────────────────────────────────────────────────────────────
-app.get('/api/health', (req, res) => {
+app.get(['/api/health', '/health'], (req, res) => {
   res.json({
     status: 'OK',
     message: 'AI Code Reviewer API is running',

@@ -1,8 +1,25 @@
 import axios from 'axios'
 import toast from 'react-hot-toast'
 
-// Use env variable in production, proxy in development
-const BASE_URL = import.meta.env.VITE_API_URL || '/api'
+const normalizeApiBaseUrl = (baseUrl) => {
+  if (!baseUrl || typeof baseUrl !== 'string') return '/api'
+
+  let normalized = baseUrl.trim()
+
+  // Remove trailing slash
+  if (normalized.endsWith('/')) {
+    normalized = normalized.slice(0, -1)
+  }
+
+  // If the configured backend URL is a root URL, append /api
+  if (!normalized.endsWith('/api')) {
+    normalized = `${normalized}/api`
+  }
+
+  return normalized
+}
+
+const BASE_URL = normalizeApiBaseUrl(import.meta.env.VITE_API_URL) || '/api'
 
 const api = axios.create({
   baseURL: BASE_URL,
