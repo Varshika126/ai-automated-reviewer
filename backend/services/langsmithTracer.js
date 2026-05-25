@@ -1,15 +1,16 @@
 /**
  * LangSmith Tracing Integration
  * Traces all AI code analysis runs to LangSmith dashboard
+ * Compatible with langsmith SDK v0.7.x
  */
 
 const { Client } = require('langsmith');
-const { traceable } = require('langsmith/traceable');
-const { wrapOpenAI } = require('langsmith/wrappers');
+const crypto = require('crypto');
 
-// Initialize LangSmith client
 let langsmithClient = null;
 let tracingEnabled = false;
+// Strip surrounding quotes from project name if present
+const PROJECT_NAME = (process.env.LANGSMITH_PROJECT || 'ai-reviewer').replace(/^"|"$/g, '');
 
 const initLangSmith = () => {
   try {
@@ -22,170 +23,154 @@ const initLangSmith = () => {
         apiKey: process.env.LANGSMITH_API_KEY
       });
       tracingEnabled = true;
-      console.log('✅ LangSmith tracing enabled — Project:', process.env.LANGSMITH_PROJECT || 'ai-reviewer');
+      console.log(`✅ LangSmith tracing enabled — Project: "${PROJECT_NAME}"`);
     } else {
-      console.log('ℹ️  LangSmith tracing disabled');
+      console.log('ℹ️  LangSmith tracing disabled (set LANGSMITH_TRACING=true to enable)');
     }
   } catch (err) {
     console.warn('⚠️  LangSmith init failed:', err.message);
+    tracingEnabled = false;
   }
 };
 
 /**
- * Create a traced run for code analysis
- * @param {string} runName - Name of the run
- * @param {object} inputs - Input data
- * @param {Function} fn - The function to trace
+ * Wrap a code analysis function with LangSmith tracing
  */
 const createTracedRun = async (runName, inputs, fn) => {
+  // If tracing disabled, just run the function
   if (!tracingEnabled || !langsmithClient) {
     return await fn();
   }
 
-  const runId = `run_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  const runId = crypto.randomUUID();
   const startTime = Date.now();
 
   try {
-    // Create run in LangSmith
+    // Create the run
     await langsmithClient.createRun({
       id: runId,
       name: runName,
       run_type: 'chain',
-      project_name: process.env.LANGSMITH_PROJECT?.replace(/"/g, '') || 'ai-reviewer',
+      project_name: PROJECT_NAME,
       inputs: sanitizeInputs(inputs),
-      start_time: new Date(startTime).toISOString(),
-      tags: ['code-review', 'ai-analysis'],
+      start_time: startTime,
+      tags: ['code-review', 'ai-analysis', inputs.language || 'unknown'],
       extra: {
         metadata: {
           language: inputs.language || 'unknown',
           codeLength: inputs.code?.length || 0,
-          timestamp: new Date().toISOString()
+          codeLines: inputs.codeLines || 0,
+          timestamp: new Date().toISOString(),
+          environment: process.env.NODE_ENV || 'development'
         }
       }
     });
 
-    // Execute the actual function
+    // Run the actual analysis
     const result = await fn();
-
     const endTime = Date.now();
+    const duration = endTime - startTime;
 
-    // Update run with outputs
+    // Update run with results
     await langsmithClient.updateRun(runId, {
       outputs: sanitizeOutputs(result),
-      end_time: new Date(endTime).toISOString(),
+      end_time: endTime,
       extra: {
         metadata: {
-          duration_ms: endTime - startTime,
+          duration_ms: duration,
           issues_found: result?.issues?.length || 0,
           overall_score: result?.scores?.overall || 0,
-          language: inputs.language || 'unknown'
+          security_score: result?.scores?.security || 0,
+          quality_score: result?.scores?.quality || 0,
+          performance_score: result?.scores?.performance || 0,
+          language: inputs.language || 'unknown',
+          lines_of_code: result?.metrics?.linesOfCode || 0,
+          cyclomatic_complexity: result?.metrics?.cyclomaticComplexity || 0
         }
       }
     });
 
-    console.log(`📊 LangSmith: Run "${runName}" traced (${endTime - startTime}ms)`);
+    console.log(`📊 LangSmith: Traced "${runName}" | Score: ${result?.scores?.overall || 0} | Issues: ${result?.issues?.length || 0} | ${duration}ms`);
     return result;
 
   } catch (traceError) {
-    console.warn('⚠️  LangSmith trace error:', traceError.message);
-    // Still try to end the run on error
+    console.warn('⚠️  LangSmith trace error (analysis still runs):', traceError.message);
+    // Try to mark run as failed
     try {
       await langsmithClient.updateRun(runId, {
         error: traceError.message,
-        end_time: new Date().toISOString()
+        end_time: Date.now()
       });
     } catch (_) {}
-    // Don't fail the actual analysis if tracing fails
+    // IMPORTANT: Still run the analysis even if tracing fails
     return await fn();
   }
 };
 
 /**
- * Trace a child step within a run (e.g., syntax analysis, security scan)
- */
-const createChildRun = async (parentRunId, stepName, inputs, fn) => {
-  if (!tracingEnabled || !langsmithClient || !parentRunId) {
-    return await fn();
-  }
-
-  const childRunId = `child_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-  const startTime = Date.now();
-
-  try {
-    await langsmithClient.createRun({
-      id: childRunId,
-      name: stepName,
-      run_type: 'tool',
-      project_name: process.env.LANGSMITH_PROJECT?.replace(/"/g, '') || 'ai-reviewer',
-      parent_run_id: parentRunId,
-      inputs: sanitizeInputs(inputs),
-      start_time: new Date(startTime).toISOString(),
-      tags: ['analysis-step']
-    });
-
-    const result = await fn();
-
-    await langsmithClient.updateRun(childRunId, {
-      outputs: { result: sanitizeOutputs(result) },
-      end_time: new Date(Date.now()).toISOString()
-    });
-
-    return result;
-  } catch (err) {
-    console.warn(`⚠️  LangSmith child run error (${stepName}):`, err.message);
-    return await fn();
-  }
-};
-
-/**
- * Log feedback for a run (e.g., user rating)
+ * Log user feedback on a review (e.g. thumbs up/down)
  */
 const logFeedback = async (runId, score, comment = '') => {
-  if (!tracingEnabled || !langsmithClient) return;
+  if (!tracingEnabled || !langsmithClient || !runId) return;
   try {
-    await langsmithClient.createFeedback(runId, 'user_score', {
-      score,
+    await langsmithClient.createFeedback(runId, 'user_rating', {
+      score: score, // 0 to 1
       comment,
-      source_info: { source: 'ai-code-reviewer' }
+      source_info: { source: 'ai-code-reviewer-app' }
     });
+    console.log(`📊 LangSmith: Feedback logged for run ${runId}`);
   } catch (err) {
     console.warn('⚠️  LangSmith feedback error:', err.message);
   }
 };
 
-// Sanitize inputs — truncate large code to avoid payload limits
+// Truncate large code to stay within payload limits
 const sanitizeInputs = (inputs) => {
   if (!inputs) return {};
   const sanitized = { ...inputs };
-  if (sanitized.code && sanitized.code.length > 2000) {
-    sanitized.code = sanitized.code.substring(0, 2000) + `\n... [truncated, total: ${inputs.code.length} chars]`;
+  if (sanitized.code && sanitized.code.length > 3000) {
+    sanitized.code = sanitized.code.substring(0, 3000) +
+      `\n\n... [truncated — full length: ${inputs.code.length} chars]`;
   }
   return sanitized;
 };
 
-// Sanitize outputs — keep only key metrics
+// Only send key metrics as outputs (not full code)
 const sanitizeOutputs = (result) => {
   if (!result) return {};
   return {
     scores: result.scores || {},
-    metrics: result.metrics || {},
+    metrics: {
+      linesOfCode: result.metrics?.linesOfCode || 0,
+      cyclomaticComplexity: result.metrics?.cyclomaticComplexity || 0,
+      maintainabilityIndex: result.metrics?.maintainabilityIndex || 0,
+      duplicateLines: result.metrics?.duplicateLines || 0,
+      functionCount: result.metrics?.functionCount || 0
+    },
     issueCount: result.issues?.length || 0,
     issueBreakdown: {
       errors: result.issues?.filter(i => i.type === 'error').length || 0,
       warnings: result.issues?.filter(i => i.type === 'warning').length || 0,
       security: result.issues?.filter(i => i.type === 'security').length || 0,
-      performance: result.issues?.filter(i => i.type === 'performance').length || 0
+      performance: result.issues?.filter(i => i.type === 'performance').length || 0,
+      style: result.issues?.filter(i => i.type === 'style').length || 0,
+      info: result.issues?.filter(i => i.type === 'info').length || 0
     },
+    topIssues: (result.issues || [])
+      .filter(i => ['critical', 'high'].includes(i.severity))
+      .slice(0, 5)
+      .map(i => ({ type: i.type, severity: i.severity, rule: i.rule, line: i.line })),
     summary: result.summary || '',
-    reviewDuration: result.reviewDuration || 0
+    reviewDuration: result.reviewDuration || 0,
+    recommendations: result.recommendations || []
   };
 };
 
 module.exports = {
   initLangSmith,
   createTracedRun,
-  createChildRun,
   logFeedback,
   isTracingEnabled: () => tracingEnabled,
-  getClient: () => langsmithClient
+  getClient: () => langsmithClient,
+  getProjectName: () => PROJECT_NAME
 };
