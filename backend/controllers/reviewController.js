@@ -49,7 +49,7 @@ const createReview = async (req, res) => {
     }
 
     // Analyze code
-    const analysis = analyzeCode(code, language);
+    const analysis = await analyzeCode(code, language);
 
     // Update review with results
     review.issues = analysis.issues;
@@ -234,7 +234,7 @@ const uploadFileReview = async (req, res) => {
           if (supportedExts.includes(entryExt)) {
             const code = entry.getData().toString('utf8');
             const language = detectLanguage(entry.entryName);
-            const analysis = analyzeCode(code, language);
+            const analysis = await analyzeCode(code, language);
 
             const review = await CodeReview.create({
               user: req.user._id,
@@ -253,7 +253,7 @@ const uploadFileReview = async (req, res) => {
       // Single file
       const code = fs.readFileSync(filePath, 'utf8');
       const language = detectLanguage(originalName);
-      const analysis = analyzeCode(code, language);
+      const analysis = await analyzeCode(code, language);
 
       const review = await CodeReview.create({
         user: req.user._id,

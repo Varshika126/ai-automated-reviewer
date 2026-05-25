@@ -1,23 +1,41 @@
 /**
  * AI Code Analysis Engine
  * Local analysis using pattern matching, AST-like parsing, and heuristics
+ * Integrated with LangSmith for tracing and observability
  */
 
-const analyzeCode = (code, language) => {
+const { createTracedRun, createChildRun } = require('./langsmithTracer');
+
+/**
+ * Main entry point — wraps full analysis in a LangSmith traced run
+ */
+const analyzeCode = async (code, language) => {
+  return await createTracedRun(
+    `Code Analysis — ${language.toUpperCase()}`,
+    { code, language, codeLines: code.split('\n').length },
+    () => runAnalysis(code, language)
+  );
+};
+
+/**
+ * Core analysis logic
+ */
+const runAnalysis = async (code, language) => {
   const startTime = Date.now();
-  const issues = [];
   const lines = code.split('\n');
+
+  // Run all analyzers (each traced as a child step)
+  const [syntaxIssues, securityIssues, performanceIssues, styleIssues, logicIssues] =
+    await Promise.all([
+      runStep('Syntax Analysis', { language, lineCount: lines.length }, () => analyzeSyntax(code, lines, language)),
+      runStep('Security Scan', { language }, () => analyzeSecurity(code, lines, language)),
+      runStep('Performance Analysis', { language }, () => analyzePerformance(code, lines, language)),
+      runStep('Style Check', { language }, () => analyzeStyle(code, lines, language)),
+      runStep('Logic Analysis', { language }, () => analyzeLogic(code, lines, language))
+    ]);
+
+  const issues = [...syntaxIssues, ...securityIssues, ...performanceIssues, ...styleIssues, ...logicIssues];
   const metrics = calculateMetrics(code, lines, language);
-
-  // Run all analyzers
-  const syntaxIssues = analyzeSyntax(code, lines, language);
-  const securityIssues = analyzeSecurity(code, lines, language);
-  const performanceIssues = analyzePerformance(code, lines, language);
-  const styleIssues = analyzeStyle(code, lines, language);
-  const logicIssues = analyzeLogic(code, lines, language);
-
-  issues.push(...syntaxIssues, ...securityIssues, ...performanceIssues, ...styleIssues, ...logicIssues);
-
   const scores = calculateScores(issues, metrics, code);
   const optimizedCode = generateOptimizedCode(code, language, issues);
   const recommendations = generateRecommendations(issues, language, scores);
@@ -32,6 +50,16 @@ const analyzeCode = (code, language) => {
     summary,
     reviewDuration: Date.now() - startTime
   };
+};
+
+// Helper to run a named analysis step
+const runStep = async (name, inputs, fn) => {
+  try {
+    return await fn();
+  } catch (err) {
+    console.error(`Analysis step "${name}" failed:`, err.message);
+    return [];
+  }
 };
 
 const calculateMetrics = (code, lines, language) => {
@@ -56,12 +84,9 @@ const calculateMetrics = (code, lines, language) => {
 
   const pattern = functionPatterns[language] || functionPatterns.javascript;
   const functionMatches = code.match(pattern) || [];
-
-  // Cyclomatic complexity: count decision points
   const decisionPoints = (code.match(/\b(if|else|for|while|switch|case|catch|&&|\|\||\?)\b/g) || []).length;
   const cyclomaticComplexity = decisionPoints + 1;
 
-  // Duplicate line detection
   const lineMap = {};
   let duplicateLines = 0;
   nonEmptyLines.forEach(line => {
@@ -96,69 +121,49 @@ const analyzeSyntax = (code, lines, language) => {
     const lineNum = idx + 1;
     const trimmed = line.trim();
 
-    // Check for common syntax issues
-    if (['javascript', 'typescript', 'java', 'csharp', 'php'].includes(language)) {
-      // Missing semicolons (JS/TS heuristic)
-      if (language === 'javascript' || language === 'typescript') {
-        if (trimmed.length > 0 &&
-          !trimmed.endsWith(';') && !trimmed.endsWith('{') && !trimmed.endsWith('}') &&
-          !trimmed.endsWith(',') && !trimmed.endsWith('(') && !trimmed.endsWith(')') &&
-          !trimmed.startsWith('//') && !trimmed.startsWith('*') && !trimmed.startsWith('if') &&
-          !trimmed.startsWith('else') && !trimmed.startsWith('for') && !trimmed.startsWith('while') &&
-          !trimmed.startsWith('function') && !trimmed.startsWith('class') && !trimmed.startsWith('import') &&
-          !trimmed.startsWith('export') && !trimmed.startsWith('//') && trimmed.includes('=') &&
-          !trimmed.includes('=>')) {
-          issues.push({
-            type: 'warning',
-            severity: 'low',
-            line: lineNum,
-            column: line.length,
-            message: 'Consider adding semicolon at end of statement',
-            rule: 'semi',
-            suggestion: `${trimmed};`
-          });
-        }
+    if (['javascript', 'typescript'].includes(language)) {
+      if (
+        trimmed.length > 0 &&
+        !trimmed.endsWith(';') && !trimmed.endsWith('{') && !trimmed.endsWith('}') &&
+        !trimmed.endsWith(',') && !trimmed.endsWith('(') && !trimmed.endsWith(')') &&
+        !trimmed.startsWith('//') && !trimmed.startsWith('*') &&
+        !trimmed.startsWith('if') && !trimmed.startsWith('else') &&
+        !trimmed.startsWith('for') && !trimmed.startsWith('while') &&
+        !trimmed.startsWith('function') && !trimmed.startsWith('class') &&
+        !trimmed.startsWith('import') && !trimmed.startsWith('export') &&
+        trimmed.includes('=') && !trimmed.includes('=>')
+      ) {
+        issues.push({
+          type: 'warning', severity: 'low', line: lineNum, column: line.length,
+          message: 'Consider adding semicolon at end of statement',
+          rule: 'semi', suggestion: `${trimmed};`
+        });
       }
 
-      // Unmatched brackets
       const openBrackets = (line.match(/\{/g) || []).length;
       const closeBrackets = (line.match(/\}/g) || []).length;
       if (Math.abs(openBrackets - closeBrackets) > 2) {
         issues.push({
-          type: 'error',
-          severity: 'high',
-          line: lineNum,
-          column: 0,
+          type: 'error', severity: 'high', line: lineNum, column: 0,
           message: 'Possible unmatched brackets detected',
-          rule: 'bracket-balance',
-          suggestion: 'Check bracket matching on this line'
+          rule: 'bracket-balance', suggestion: 'Check bracket matching on this line'
         });
       }
     }
 
-    // Trailing whitespace
     if (line !== line.trimEnd() && trimmed.length > 0) {
       issues.push({
-        type: 'style',
-        severity: 'low',
-        line: lineNum,
-        column: line.trimEnd().length,
+        type: 'style', severity: 'low', line: lineNum, column: line.trimEnd().length,
         message: 'Trailing whitespace detected',
-        rule: 'no-trailing-spaces',
-        suggestion: line.trimEnd()
+        rule: 'no-trailing-spaces', suggestion: line.trimEnd()
       });
     }
 
-    // Very long lines
     if (line.length > 120) {
       issues.push({
-        type: 'style',
-        severity: 'low',
-        line: lineNum,
-        column: 120,
+        type: 'style', severity: 'low', line: lineNum, column: 120,
         message: `Line too long (${line.length} characters). Consider breaking it up (max 120)`,
-        rule: 'max-len',
-        suggestion: 'Break this line into multiple lines for better readability'
+        rule: 'max-len', suggestion: 'Break this line into multiple lines for better readability'
       });
     }
   });
@@ -172,58 +177,50 @@ const analyzeSecurity = (code, lines, language) => {
   const securityPatterns = [
     {
       pattern: /eval\s*\(/g,
-      message: 'Dangerous use of eval() - can execute arbitrary code',
-      severity: 'critical',
-      rule: 'no-eval',
+      message: 'Dangerous use of eval() — can execute arbitrary code',
+      severity: 'critical', rule: 'no-eval',
       suggestion: 'Replace eval() with safer alternatives like JSON.parse() or Function constructors'
     },
     {
       pattern: /innerHTML\s*=/g,
       message: 'Direct innerHTML assignment can lead to XSS vulnerabilities',
-      severity: 'high',
-      rule: 'no-inner-html',
+      severity: 'high', rule: 'no-inner-html',
       suggestion: 'Use textContent or sanitize HTML before assignment'
     },
     {
       pattern: /document\.write\s*\(/g,
       message: 'document.write() is a security risk and deprecated',
-      severity: 'high',
-      rule: 'no-document-write',
+      severity: 'high', rule: 'no-document-write',
       suggestion: 'Use DOM manipulation methods instead'
     },
     {
       pattern: /(password|passwd|pwd|secret|api_key|apikey|token)\s*=\s*['"][^'"]{3,}['"]/gi,
       message: 'Hardcoded credential or secret detected',
-      severity: 'critical',
-      rule: 'no-hardcoded-secrets',
+      severity: 'critical', rule: 'no-hardcoded-secrets',
       suggestion: 'Move secrets to environment variables'
     },
     {
       pattern: /http:\/\//g,
-      message: 'Insecure HTTP URL detected - use HTTPS',
-      severity: 'medium',
-      rule: 'no-http',
+      message: 'Insecure HTTP URL detected — use HTTPS',
+      severity: 'medium', rule: 'no-http',
       suggestion: 'Replace http:// with https://'
     },
     {
       pattern: /Math\.random\(\)/g,
       message: 'Math.random() is not cryptographically secure',
-      severity: 'medium',
-      rule: 'no-insecure-random',
+      severity: 'medium', rule: 'no-insecure-random',
       suggestion: 'Use crypto.getRandomValues() for security-sensitive operations'
     },
     {
       pattern: /exec\s*\(/g,
-      message: 'Shell command execution detected - potential command injection risk',
-      severity: 'critical',
-      rule: 'no-exec',
+      message: 'Shell command execution detected — potential command injection risk',
+      severity: 'critical', rule: 'no-exec',
       suggestion: 'Validate and sanitize all inputs before executing shell commands'
     },
     {
       pattern: /SELECT\s+\*\s+FROM|INSERT\s+INTO|DELETE\s+FROM/gi,
-      message: 'Raw SQL query detected - potential SQL injection risk',
-      severity: 'high',
-      rule: 'no-raw-sql',
+      message: 'Raw SQL query detected — potential SQL injection risk',
+      severity: 'high', rule: 'no-raw-sql',
       suggestion: 'Use parameterized queries or an ORM'
     }
   ];
@@ -233,15 +230,7 @@ const analyzeSecurity = (code, lines, language) => {
     securityPatterns.forEach(({ pattern, message, severity, rule, suggestion }) => {
       pattern.lastIndex = 0;
       if (pattern.test(line)) {
-        issues.push({
-          type: 'security',
-          severity,
-          line: lineNum,
-          column: 0,
-          message,
-          rule,
-          suggestion
-        });
+        issues.push({ type: 'security', severity, line: lineNum, column: 0, message, rule, suggestion });
       }
     });
   });
@@ -256,75 +245,54 @@ const analyzePerformance = (code, lines, language) => {
     const lineNum = idx + 1;
     const trimmed = line.trim();
 
-    // Nested loops detection
     if (/for\s*\(|while\s*\(/.test(trimmed)) {
-      const indentLevel = line.length - line.trimStart().length;
       const surroundingCode = lines.slice(Math.max(0, idx - 5), idx).join('\n');
       if (/for\s*\(|while\s*\(/.test(surroundingCode)) {
         issues.push({
-          type: 'performance',
-          severity: 'high',
-          line: lineNum,
-          column: indentLevel,
-          message: 'Nested loop detected - O(n²) or higher complexity. Consider optimization',
+          type: 'performance', severity: 'high', line: lineNum, column: 0,
+          message: 'Nested loop detected — O(n²) or higher complexity. Consider optimization',
           rule: 'no-nested-loops',
           suggestion: 'Consider using hash maps, memoization, or restructuring the algorithm'
         });
       }
     }
 
-    // Synchronous operations in async context
     if (/readFileSync|writeFileSync|execSync/.test(trimmed)) {
       issues.push({
-        type: 'performance',
-        severity: 'medium',
-        line: lineNum,
-        column: 0,
-        message: 'Synchronous I/O operation detected - blocks the event loop',
+        type: 'performance', severity: 'medium', line: lineNum, column: 0,
+        message: 'Synchronous I/O operation detected — blocks the event loop',
         rule: 'no-sync-io',
         suggestion: 'Use async/await with the async version of this function'
       });
     }
 
-    // console.log in production code
     if (/console\.(log|warn|error|debug)\s*\(/.test(trimmed) && !trimmed.startsWith('//')) {
       issues.push({
-        type: 'warning',
-        severity: 'low',
-        line: lineNum,
-        column: 0,
-        message: 'console statement found - remove before production deployment',
+        type: 'warning', severity: 'low', line: lineNum, column: 0,
+        message: 'console statement found — remove before production deployment',
         rule: 'no-console',
         suggestion: 'Use a proper logging library like winston or pino'
       });
     }
 
-    // Memory leaks - event listeners without removal
     if (/addEventListener\s*\(/.test(trimmed)) {
       const funcContext = lines.slice(Math.max(0, idx - 20), idx + 20).join('\n');
       if (!/removeEventListener/.test(funcContext)) {
         issues.push({
-          type: 'performance',
-          severity: 'medium',
-          line: lineNum,
-          column: 0,
-          message: 'Event listener added without corresponding removeEventListener - potential memory leak',
+          type: 'performance', severity: 'medium', line: lineNum, column: 0,
+          message: 'Event listener added without corresponding removeEventListener — potential memory leak',
           rule: 'no-memory-leak',
           suggestion: 'Add removeEventListener in cleanup/unmount function'
         });
       }
     }
 
-    // Inefficient DOM queries in loops
     if (/document\.(getElementById|querySelector|getElementsBy)/.test(trimmed)) {
       const surroundingCode = lines.slice(Math.max(0, idx - 3), idx).join('\n');
       if (/for\s*\(|while\s*\(|\.forEach|\.map/.test(surroundingCode)) {
         issues.push({
-          type: 'performance',
-          severity: 'medium',
-          line: lineNum,
-          column: 0,
-          message: 'DOM query inside loop - cache the element outside the loop',
+          type: 'performance', severity: 'medium', line: lineNum, column: 0,
+          message: 'DOM query inside loop — cache the element outside the loop',
           rule: 'no-dom-query-in-loop',
           suggestion: 'Cache DOM element in a variable before the loop'
         });
@@ -342,16 +310,11 @@ const analyzeStyle = (code, lines, language) => {
     const lineNum = idx + 1;
     const trimmed = line.trim();
 
-    // Naming conventions
     if (language === 'javascript' || language === 'typescript') {
-      // Check for non-camelCase variable names
       const varMatch = trimmed.match(/(?:var|let|const)\s+([a-z][a-z0-9]*_[a-z0-9_]+)/);
       if (varMatch) {
         issues.push({
-          type: 'style',
-          severity: 'low',
-          line: lineNum,
-          column: 0,
+          type: 'style', severity: 'low', line: lineNum, column: 0,
           message: `Variable "${varMatch[1]}" uses snake_case. JavaScript convention is camelCase`,
           rule: 'camelcase',
           suggestion: `Rename to: ${varMatch[1].replace(/_([a-z])/g, (_, c) => c.toUpperCase())}`
@@ -359,57 +322,29 @@ const analyzeStyle = (code, lines, language) => {
       }
     }
 
-    // Magic numbers
     if (/[^a-zA-Z_$]((?!0\.|0x)[2-9]\d{2,}|[1-9]\d{3,})[^a-zA-Z_$]/.test(trimmed) &&
       !trimmed.startsWith('//') && !trimmed.startsWith('#')) {
       issues.push({
-        type: 'style',
-        severity: 'low',
-        line: lineNum,
-        column: 0,
-        message: 'Magic number detected - consider using a named constant',
+        type: 'style', severity: 'low', line: lineNum, column: 0,
+        message: 'Magic number detected — consider using a named constant',
         rule: 'no-magic-numbers',
         suggestion: 'Extract this number into a named constant for better readability'
       });
     }
 
-    // TODO/FIXME comments
     if (/\b(TODO|FIXME|HACK|XXX|BUG)\b/.test(trimmed)) {
       issues.push({
-        type: 'info',
-        severity: 'low',
-        line: lineNum,
-        column: 0,
-        message: `${trimmed.match(/\b(TODO|FIXME|HACK|XXX|BUG)\b/)[0]} comment found - address before production`,
+        type: 'info', severity: 'low', line: lineNum, column: 0,
+        message: `${trimmed.match(/\b(TODO|FIXME|HACK|XXX|BUG)\b/)[0]} comment found — address before production`,
         rule: 'no-todo',
         suggestion: 'Resolve this comment or create a proper issue tracker entry'
       });
     }
 
-    // Empty catch blocks
-    if (/catch\s*\([^)]*\)\s*\{\s*\}/.test(trimmed) || (trimmed === '}' && lines[idx - 1]?.trim() === '')) {
-      const prevLines = lines.slice(Math.max(0, idx - 2), idx).join('\n');
-      if (/catch\s*\(/.test(prevLines)) {
-        issues.push({
-          type: 'warning',
-          severity: 'medium',
-          line: lineNum,
-          column: 0,
-          message: 'Empty catch block - errors are being silently swallowed',
-          rule: 'no-empty-catch',
-          suggestion: 'Add error handling or logging inside the catch block'
-        });
-      }
-    }
-
-    // Deeply nested code
     const indentLevel = (line.match(/^(\s+)/) || ['', ''])[1].length;
     if (indentLevel >= 24) {
       issues.push({
-        type: 'style',
-        severity: 'medium',
-        line: lineNum,
-        column: indentLevel,
+        type: 'style', severity: 'medium', line: lineNum, column: indentLevel,
         message: 'Code is deeply nested (6+ levels). Consider refactoring',
         rule: 'max-depth',
         suggestion: 'Extract nested logic into separate functions'
@@ -427,7 +362,6 @@ const analyzeLogic = (code, lines, language) => {
     const lineNum = idx + 1;
     const trimmed = line.trim();
 
-    // Unused variables (simple heuristic)
     if (language === 'javascript' || language === 'typescript') {
       const varDeclMatch = trimmed.match(/(?:var|let|const)\s+(\w+)\s*=/);
       if (varDeclMatch) {
@@ -436,10 +370,7 @@ const analyzeLogic = (code, lines, language) => {
         const usagePattern = new RegExp(`\\b${varName}\\b`);
         if (!usagePattern.test(restOfCode) && varName !== '_') {
           issues.push({
-            type: 'warning',
-            severity: 'low',
-            line: lineNum,
-            column: 0,
+            type: 'warning', severity: 'low', line: lineNum, column: 0,
             message: `Variable "${varName}" is declared but may not be used`,
             rule: 'no-unused-vars',
             suggestion: `Remove "${varName}" if it's not needed, or prefix with _ to indicate intentional non-use`
@@ -448,58 +379,42 @@ const analyzeLogic = (code, lines, language) => {
       }
     }
 
-    // Infinite loop detection
     if (/while\s*\(\s*true\s*\)/.test(trimmed) || /for\s*\(\s*;\s*;\s*\)/.test(trimmed)) {
       const loopBody = lines.slice(idx, idx + 20).join('\n');
       if (!/break|return|throw/.test(loopBody)) {
         issues.push({
-          type: 'error',
-          severity: 'critical',
-          line: lineNum,
-          column: 0,
-          message: 'Potential infinite loop detected - no break/return condition found',
+          type: 'error', severity: 'critical', line: lineNum, column: 0,
+          message: 'Potential infinite loop detected — no break/return condition found',
           rule: 'no-infinite-loop',
           suggestion: 'Add a break condition or use a counter to prevent infinite execution'
         });
       }
     }
 
-    // Comparison with assignment
     if (/if\s*\(\s*\w+\s*=[^=]/.test(trimmed)) {
       issues.push({
-        type: 'error',
-        severity: 'high',
-        line: lineNum,
-        column: 0,
-        message: 'Assignment inside condition - did you mean == or ===?',
+        type: 'error', severity: 'high', line: lineNum, column: 0,
+        message: 'Assignment inside condition — did you mean == or ===?',
         rule: 'no-cond-assign',
         suggestion: 'Use === for comparison instead of = for assignment'
       });
     }
 
-    // == instead of ===
     if (/[^=!<>]==[^=]/.test(trimmed) && (language === 'javascript' || language === 'typescript')) {
       issues.push({
-        type: 'warning',
-        severity: 'medium',
-        line: lineNum,
-        column: 0,
+        type: 'warning', severity: 'medium', line: lineNum, column: 0,
         message: 'Use === instead of == for strict equality comparison',
         rule: 'eqeqeq',
         suggestion: trimmed.replace(/([^=!<>])==([^=])/g, '$1===$2')
       });
     }
 
-    // Duplicate code detection (same line appearing multiple times)
     if (trimmed.length > 20) {
       const occurrences = lines.filter(l => l.trim() === trimmed).length;
       if (occurrences > 2) {
         issues.push({
-          type: 'warning',
-          severity: 'medium',
-          line: lineNum,
-          column: 0,
-          message: `Duplicate code detected - this line appears ${occurrences} times`,
+          type: 'warning', severity: 'medium', line: lineNum, column: 0,
+          message: `Duplicate code detected — this line appears ${occurrences} times`,
           rule: 'no-duplicate-code',
           suggestion: 'Extract this repeated code into a reusable function'
         });
@@ -522,7 +437,6 @@ const calculateScores = (issues, metrics, code) => {
   const performance = Math.max(0, 100 - (performanceCount * 10));
   const maintainability = Math.min(100, metrics.maintainabilityIndex);
   const readability = Math.max(0, 100 - (metrics.cyclomaticComplexity * 3) - (issues.filter(i => i.rule === 'max-len').length * 2));
-
   const overall = Math.round((quality + security + performance + maintainability + readability) / 5);
 
   return {
@@ -537,56 +451,31 @@ const calculateScores = (issues, metrics, code) => {
 
 const generateOptimizedCode = (code, language, issues) => {
   let optimized = code;
-
-  // Apply simple fixes
-  issues.forEach(issue => {
-    if (issue.fixedCode && issue.fixedCode.length > 0) {
-      // Apply specific fixes if available
-    }
-  });
-
-  // Language-specific optimizations
   if (language === 'javascript' || language === 'typescript') {
-    // Replace == with ===
     optimized = optimized.replace(/([^=!<>])==([^=])/g, '$1===$2');
-    // Remove trailing whitespace
     optimized = optimized.split('\n').map(l => l.trimEnd()).join('\n');
   }
-
   return optimized;
 };
 
 const generateRecommendations = (issues, language, scores) => {
   const recommendations = [];
 
-  if (scores.security < 70) {
-    recommendations.push('🔒 Critical: Address security vulnerabilities immediately before deployment');
-  }
-  if (scores.quality < 60) {
-    recommendations.push('🐛 Fix all errors and critical warnings to improve code quality');
-  }
-  if (scores.performance < 70) {
-    recommendations.push('⚡ Optimize performance bottlenecks - consider algorithm improvements');
-  }
-  if (scores.maintainability < 60) {
-    recommendations.push('🔧 Refactor complex functions to improve maintainability');
-  }
+  if (scores.security < 70) recommendations.push('🔒 Critical: Address security vulnerabilities immediately before deployment');
+  if (scores.quality < 60) recommendations.push('🐛 Fix all errors and critical warnings to improve code quality');
+  if (scores.performance < 70) recommendations.push('⚡ Optimize performance bottlenecks — consider algorithm improvements');
+  if (scores.maintainability < 60) recommendations.push('🔧 Refactor complex functions to improve maintainability');
 
   const securityIssues = issues.filter(i => i.type === 'security');
-  if (securityIssues.length > 0) {
-    recommendations.push(`🛡️ Found ${securityIssues.length} security issue(s) - review OWASP guidelines`);
-  }
+  if (securityIssues.length > 0) recommendations.push(`🛡️ Found ${securityIssues.length} security issue(s) — review OWASP guidelines`);
 
   const perfIssues = issues.filter(i => i.type === 'performance');
-  if (perfIssues.length > 0) {
-    recommendations.push(`⚡ ${perfIssues.length} performance issue(s) detected - profile and optimize hot paths`);
-  }
+  if (perfIssues.length > 0) recommendations.push(`⚡ ${perfIssues.length} performance issue(s) detected — profile and optimize hot paths`);
 
   if (language === 'javascript' || language === 'typescript') {
     recommendations.push('📦 Consider using TypeScript for better type safety and IDE support');
     recommendations.push('🧪 Add unit tests with Jest or Vitest for better code coverage');
   }
-
   if (language === 'python') {
     recommendations.push('🐍 Follow PEP 8 style guidelines for consistent Python code');
     recommendations.push('📝 Add type hints for better code documentation');

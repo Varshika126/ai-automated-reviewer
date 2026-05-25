@@ -15,6 +15,7 @@ const reviewRoutes = require('./routes/reviews');
 const reportRoutes = require('./routes/reports');
 const userRoutes = require('./routes/users');
 const projectRoutes = require('./routes/projects');
+const { initLangSmith, isTracingEnabled } = require('./services/langsmithTracer');
 
 const app = express();
 const server = http.createServer(app);
@@ -173,10 +174,13 @@ io.on('connection', (socket) => {
 mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/ai-code-reviewer')
   .then(() => {
     console.log('✅ MongoDB connected successfully');
+    // Initialize LangSmith tracing
+    initLangSmith();
     const PORT = process.env.PORT || 5000;
     server.listen(PORT, '0.0.0.0', () => {
       console.log(`🚀 Server running on port ${PORT}`);
       console.log(`🌐 Allowed origins: ${allowedOrigins.join(', ')}`);
+      console.log(`📊 LangSmith tracing: ${isTracingEnabled() ? 'ENABLED' : 'DISABLED'}`);
     });
   })
   .catch((err) => {
